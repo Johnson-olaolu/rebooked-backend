@@ -58,6 +58,7 @@ public class UserService {
     private final FileService fileService;
     private final ProfileRepository profileRepository;
     private final MongoTemplate mongoTemplate;
+    private final org.springframework.context.ApplicationEventPublisher events;
 
     /** Email sign-up. The role and verified flag are never taken from the request. */
     public User createUser(CreateUserDto createUserDto) {
@@ -416,6 +417,7 @@ public class UserService {
         User user = findUserById(userId);
         user.setDeleted(true);
         userRepository.save(user);
+        events.publishEvent(new UserDeletedEvent(userId));
     }
 
 }

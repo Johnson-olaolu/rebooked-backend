@@ -6,7 +6,13 @@ import dev.langchain4j.service.UserMessage;
 
 import java.util.List;
 
-@dev.langchain4j.service.spring.AiService
+/**
+ * Homepage picks on Gemini. EXPLICIT wiring: in AUTOMATIC mode the starter would also attach every @Tool bean,
+ * including the assistant's tools (§25), to these calls.
+ */
+@dev.langchain4j.service.spring.AiService(
+        wiringMode = dev.langchain4j.service.spring.AiServiceWiringMode.EXPLICIT,
+        chatModel = "openAiChatModel")
 public interface AiService {
 
 //    @SystemMessage("You're a helpful assistant that helps people find books to read.")

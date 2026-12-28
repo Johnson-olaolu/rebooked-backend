@@ -28,6 +28,8 @@ import java.util.Map;
 @Service
 public class FileService {
 
+    public static final String ASSISTANT_PURPOSE = "ASSISTANT";
+
     private final FileRepository fileRepository;
     private final CloudinaryService cloudinaryService;
     private final MongoTemplate mongoTemplate;
@@ -41,6 +43,21 @@ public class FileService {
         newFile.setMimetype(file.getContentType());
         newFile.setUrl((String) metadata.get("secure_url"));
         newFile.setCloudinaryId((String) metadata.get("public_id"));
+        newFile.setUser(user);
+        return fileRepository.save(newFile);
+    }
+
+    /** A photo sent to the assistant: resized on upload and tagged so the clean-up job can find it. */
+    public File uploadForAssistant(MultipartFile file, User user) {
+        Map<String, Object> metadata = cloudinaryService.upload(file, true);
+        File newFile = new File();
+        Object bytes = metadata.get("bytes");
+        newFile.setSize(Misc.getStringSizeLengthFile(bytes instanceof Number n ? n.longValue() : file.getSize()));
+        newFile.setName(file.getOriginalFilename());
+        newFile.setMimetype("image/jpeg");
+        newFile.setUrl((String) metadata.get("secure_url"));
+        newFile.setCloudinaryId((String) metadata.get("public_id"));
+        newFile.setPurpose(ASSISTANT_PURPOSE);
         newFile.setUser(user);
         return fileRepository.save(newFile);
     }

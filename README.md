@@ -51,6 +51,23 @@ AUTHORS_IMPORT_DIR=./data/imports
 WIKIDATA_USER_AGENT=RebookedAuthorImporter/1.0 (https://your-site.example; ops@your-site.example)
 ```
 
+For the assistant (API_CHANGES.md §25). Groq is tried first, then Cloudflare Workers AI; a provider without a key or a
+chat model is skipped. Model names change on free tiers, so check each console for current models and limits:
+
+```env
+GROQ_API_KEY=gsk_...
+GROQ_CHAT_MODEL=a-tool-calling-model          # e.g. openai/gpt-oss-120b or llama-3.3-70b-versatile
+GROQ_VISION_MODEL=a-vision-model              # optional; blank = no photo reading on Groq
+CF_ACCOUNT_ID=your_cloudflare_account_id
+CF_API_TOKEN=your_workers_ai_token
+CF_CHAT_MODEL=@cf/...                         # a Workers AI model with function calling
+CF_VISION_MODEL=@cf/...                       # optional
+# Optional free-tier budgets (0 = not enforced): GROQ_RPM, GROQ_RPD, GROQ_TPM, GROQ_TPD, CF_RPD
+# Optional: GROQ_STREAMING=false / CF_STREAMING=false if a model's streamed tool calls misbehave
+# Offline dev against local Ollama, no key needed:
+# ASSISTANT_PROVIDERS=ollama  OLLAMA_CHAT_MODEL=qwen3-vl:8b
+```
+
 ## Getting Started
 
 1. Clone the repository:

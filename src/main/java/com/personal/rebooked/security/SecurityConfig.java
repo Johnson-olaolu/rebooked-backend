@@ -69,6 +69,9 @@ public class SecurityConfig {
                 .csrf(AbstractHttpConfigurer::disable)
                 .authorizeHttpRequests((authorizeRequests) -> {
                     authorizeRequests
+                            // An SSE response (the assistant, §25g) finishes on an ASYNC dispatch of a request that
+                            // was already authorised; the JWT filter doesn't run again for it
+                            .dispatcherTypeMatchers(jakarta.servlet.DispatcherType.ASYNC).permitAll()
                             .requestMatchers("/").permitAll()
                             .requestMatchers("/error").permitAll()
                             .requestMatchers("/admin-dashboard", "/admin-dashboard/**", "/admin-dashboard-assets/**").permitAll()

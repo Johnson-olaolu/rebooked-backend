@@ -1640,6 +1640,103 @@ Each step can ship on its own; sections the bundle doesn't send yet come back `n
 - Personalising anything except AI picks. Near you and Continue browsing use existing endpoints.
 - An admin screen for featured overrides, unless decision 4 says otherwise.
 
+## 25. Assistant (AI chat that searches, buys, sells and manages the account)
+
+**Frontend:**
+- **New:** an assistant chat for logged-in users. It's a full `/assistant` page with a list of chats, plus a launcher on the shop and book pages.
+- **Replies stream** over server-sent events. Use `fetch` and read the body stream; `EventSource` can't POST or send the `Authorization` header.
+- **The assistant never changes anything itself.** Every change (save a book, message a seller, list, edit, publish, mark sold or delete a listing, edit the profile or notification settings, rate a seller) arrives as an **action card**. Nothing happens until the user taps **Confirm**.
+- **Book cards** come from real data in a `books` event, not from the model's text. Reuse the shop's book card.
+
+**Goal:** an agent over the existing services, with no new business rules. Every tool calls the same service the REST or STOMP API uses, as the logged-in user, so all validation and ownership checks still apply. Code is in `assistant/`.
+
+### 25a. 🔴 Providers (free tiers, OpenAI-compatible, automatic fallback)
+- `assistant.providers` lists the providers in the order they're tried (default `groq,cloudflare`). Each profile is an OpenAI-compatible base URL plus key and model names, set in `application.properties` / `.env`. Local Ollama (`ASSISTANT_PROVIDERS=ollama`) needs no key and is useful for offline dev.
+- If a provider has a 429, a 5xx, a timeout or a connection failure **before the first token**, the same request goes to the next provider. The failed one cools down in Redis (`assistant:provider:{name}:cooldown`): for Groq's "try again in …" hint if it gives one, otherwise `assistant.provider-cooldown` (60 s). A bad key or unknown model cools down for 10 minutes. Once text has streamed, the answer is never re-run on another provider.
+- **Budgets:** free tiers are per account, so all users share them. The optional `GROQ_RPM/RPD/TPM/TPD` and `CF_RPD` stop sending to a provider just before its limit (95% for tokens) instead of waiting for a 429. Counters live in Redis per minute and per Lagos day.
+- `service/AiService` (homepage picks) now uses `wiringMode = EXPLICIT`. In AUTOMATIC mode the LangChain4j starter would attach the assistant's `@Tool` beans to the homepage prompts.
+
+### 25b. 🔴 One turn
+Our own loop in `agent/AgentLoop`, not LangChain4j `AiServices`, so we control fallback, streaming and which tools are sent:
+1. The system prompt (`resources/assistant/system-prompt.txt`) includes the user's first name, city and today's date, plus the session summary if there is one.
+2. The model gets the last `assistant.window-messages` (12) messages, cleaned so a tool call is never missing its result.
+3. Tool rounds repeat up to `assistant.max-tool-rounds` (6). The last round sends no tools, which forces an answer.
+
+The user's identity is never taken from the model: tools get a `TurnContext` (user, session, event sink) as their `@ToolMemoryId`. Prompts and photos are never logged. Each turn logs provider, rounds, tool groups, tokens and duration.
+
+### 25c. 🔴 Tools (`assistant/tools/`)
+| Group | Sent when | Read tools (run immediately) | Propose tools (create an action card) |
+|---|---|---|---|
+| DISCOVER | always | `searchBooks`, `getBook`, `similarBooks`, `recommendForMe`, `listCategories`, `searchAuthors` | |
+| BUYER | always | `mySavedBooks`, `myRecentlyViewed`, `myConversations` | `proposeSaveBook`, `proposeMessageSeller` |
+| SELLER | a photo is attached, or the message mentions selling, listing, price, sold… | `myListings`, `mySoldBooks`, `chatBuyers` | `proposeListing`, `proposeListingUpdate`, `proposeListingStatus`, `proposeDeleteListing` |
+| ACCOUNT | the message mentions profile, bio, phone, city, notifications… | `myProfile`, `myNotificationSettings` | `proposeProfileUpdate`, `proposeNotificationSetting` |
+| RATING | the message mentions rate, review, bought, purchase… | `myPurchases` | `proposeRating` |
+
+A group stays on while a tool from it is in the window, so a follow-up like "make it 2,500" still works. Results are compact JSON (at most 8 books, descriptions cut to 160 characters) to save free-tier tokens. A service error comes back to the model as `{"error", "fields"}` so it can explain it. `proposeListing` checks the publish rules up front: author, condition, price or free, a category and a photo. If something is missing, it asks the user or offers a draft.
+
+### 25d. 🔴 Propose → confirm (`assistant_action`)
+- A propose tool checks the request against the database (the book exists, it's yours, the buyer chatted about it, and so on), saves a `PENDING` action that expires after 30 minutes (`assistant.action-ttl`), and emits an `action` event. A new proposal of the same type for the same target replaces the earlier one (`SUPERSEDED`).
+- `POST /assistant/actions/{id}/confirm`: an atomic `PENDING → EXECUTING` for the owner only, then `ActionExecutor` calls the real service. Messaging a seller uses the action id as the chat `clientId`, so retries can't send twice. The response is the updated card: `EXECUTED` with `result.message` (plus `bookId`, `slug` or `conversationId`), or `FAILED` with `result.message` and `result.errors` (the service's own field errors).
+- Errors: `404` for a missing action or someone else's, `409` when the action was already confirmed, cancelled, replaced or expired (the message says which).
+- `POST /assistant/actions/{id}/cancel` works the same way.
+- Both add a short note to the chat ("The user confirmed: … Done: …"), so the agent knows the outcome on its next turn.
+
+### 25e. 🔴 Sessions and history (Mongo `assistant_session`, `assistant_message`)
+- Every message is stored. `TOOL` rows (tool calls and results) are for the model only and never listed.
+- `title` comes from the first message (60 characters), and the user can rename it.
+- Once 24 messages have scrolled out of the window, a short summary of them goes into `session.summary`, so long chats keep their context.
+- Retention: a nightly job (`assistant.cleanup-cron`, 04:30 Lagos) deletes chats silent for 180 days (`assistant.session-retention`). Deleting a chat, or the account (`UserDeletedEvent` from `UserService.deleteUser`), removes its messages, actions and chat-only photos.
+
+### 25f. 🟠 Photos (two-step vision)
+- `POST /assistant/uploads` (multipart, field `file`, JPEG/PNG/WebP/HEIC) stores the photo on Cloudinary at most 1600 px, as JPEG, with `purpose=ASSISTANT`. Returns `{ fileId, url }`.
+- Send up to 4 `fileIds` with a message. A vision model reads each photo once (title, authors, ISBN, confidence, notes) and caches the result on the file (`File.extracted`). The chat model only sees that text, so the tool-calling conversation stays text-only and cheap. If no provider has a vision model, the assistant asks for the title.
+- A photo becomes the listing's cover when a `proposeListing` that uses it is confirmed. Chat photos older than 30 days (`assistant.upload-retention`) that no book or profile uses are deleted nightly.
+
+### 25g. 🔴 Endpoints (all need a login)
+| Method | Path | Body / query | Returns |
+|---|---|---|---|
+| POST | `/assistant/sessions` | | `201 { id, title, pinned, messageCount, lastMessageAt, createdAt }` |
+| GET | `/assistant/sessions` | `page`, `pageSize` (≤ 50) | `{ content: [session], page, pageSize, totalElements, totalPages }`, pinned first, then most recent |
+| GET | `/assistant/sessions/{id}` | | the session |
+| PATCH | `/assistant/sessions/{id}` | `{ title?, pinned? }` | the session |
+| DELETE | `/assistant/sessions/{id}` | | `null` |
+| GET | `/assistant/sessions/{id}/messages` | `before` (message id), `limit` (≤ 50, default 30) | `{ content: [{ id, role: USER\|ASSISTANT\|NOTE, text, images: [File], books: [Book], actions: [ActionView], createdAt }], nextBefore }`, oldest first |
+| POST | `/assistant/sessions/{id}/messages` | `{ text, fileIds? }` | `text/event-stream` (below) |
+| POST | `/assistant/uploads` | multipart `file` | `201 { fileId, url }` |
+| POST | `/assistant/actions/{id}/confirm` | | `ActionView` |
+| POST | `/assistant/actions/{id}/cancel` | | `ActionView` |
+
+`ActionView` is `{ id, type, status: PENDING|EXECUTING|EXECUTED|CANCELLED|SUPERSEDED|FAILED|EXPIRED, summary, preview: { title, imageUrl?, rows: [{ label, value }] }, result?, expiresAt, createdAt }`.
+
+**Before the stream starts**, errors are ordinary JSON: `400` (empty or over 2,000 characters, more than 4 photos, someone else's photo), `404` (chat not found), `409` (still answering the previous message), `429` (rate limits, 25h), `503` (no provider configured, or the server is busy). Send `Accept: text/event-stream, application/json` so both kinds of response can be read.
+
+**Stream events** (each `data:` is JSON):
+| Event | Data | When |
+|---|---|---|
+| `session` | the session | The first message gave the chat its title |
+| `message` | `{ id, role: "USER" }` | The user's message was saved |
+| `tool` | `{ name, label, status: running\|done }` | Show "Searching books…" and similar |
+| `books` | `{ items: [Book] }` | Book cards; can arrive more than once in a turn |
+| `action` | `ActionView` | A confirm card |
+| `token` | `{ text }` | Append to the reply |
+| `done` | `{ messageId, bookIds, actionIds }` | End of the turn |
+| `error` | `{ message }` | End of the turn; show the message. The user's message is still saved |
+
+`SecurityConfig` permits the `ASYNC` dispatch that completes an SSE response. The request itself was already authenticated.
+
+### 25h. 🟠 Limits and token budget
+- Per user: 10 messages a minute (`ASSISTANT_USER_PER_MINUTE`), 40 a day (`ASSISTANT_USER_DAILY`), and one reply in progress per chat.
+- The 429 message for the daily limit is: "Daily assistant limit reached. Search and listing still work as usual."
+- With the 12-message window, compact tool results and per-turn tool groups, a turn costs about 2–4k input tokens; a turn that uses a tool makes 2 or more requests.
+
+### Not in this pass
+- Semantic ("vibe") search with embeddings.
+- Guests (the assistant needs a login).
+- Streaming over the STOMP socket.
+- An admin view of assistant usage.
+- An LLM-generated chat title.
+
 ## What the frontend will expect afterwards
 
 **Success:** `{ message, status, data }`.

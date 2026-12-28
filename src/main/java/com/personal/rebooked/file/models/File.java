@@ -42,6 +42,13 @@ public class File {
     @NotBlank
     private String cloudinaryId;
 
+    /** Why it was uploaded: null for the regular upload endpoint, ASSISTANT for a photo sent to the assistant. */
+    private String purpose;
+
+    /** What the assistant's vision model read from the photo (§25f), cached so it's never read twice. */
+    @JsonIgnore
+    private java.util.Map<String, Object> extracted;
+
     @CreatedDate
     private Date createdAt;
 

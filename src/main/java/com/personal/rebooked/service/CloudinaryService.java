@@ -21,9 +21,19 @@ public class CloudinaryService {
     private String folderName;
 
     public Map<String, Object> upload (MultipartFile file){
+        return upload(file, false);
+    }
+
+    /** resize: store at most 1600 px on the long side as a JPEG (assistant photos, §25f). */
+    public Map<String, Object> upload(MultipartFile file, boolean resize) {
        try {
            Map<String, Object> options = new HashMap<>();
            options.put("folder", folderName);
+           if (resize) {
+               options.put("transformation", new com.cloudinary.Transformation<>()
+                       .width(1600).height(1600).crop("limit").quality("auto:good"));
+               options.put("format", "jpg");
+           }
            return cloudinary.uploader().upload(file.getBytes(), options );
        } catch (Exception e) {
            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, e.getMessage());
